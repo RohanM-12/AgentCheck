@@ -1,0 +1,6 @@
+bin/
+dist/
+.tracecheck/
+*.db
+*.db-shm
+*.db-wal
