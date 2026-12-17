@@ -16,16 +16,19 @@ const timeLayout = time.RFC3339Nano
 
 // Summary is the compact row the list command prints.
 type Summary struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	StartedAt time.Time         `json:"started_at"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
-	Metadata  map[string]string `json:"metadata,omitempty"`
-	Spans     int               `json:"spans"`
-	TokensIn  int               `json:"tokens_in"`
-	TokensOut int               `json:"tokens_out"`
-	Failures  int               `json:"failures"`
-	LatencyMS int64             `json:"latency_ms"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	StartedAt     time.Time         `json:"started_at"`
+	EndedAt       *time.Time        `json:"ended_at,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+	SourceTraceID string            `json:"source_trace_id,omitempty"`
+	Model         string            `json:"model,omitempty"`
+	CostUSD       float64           `json:"cost_usd"`
+	Spans         int               `json:"spans"`
+	TokensIn      int               `json:"tokens_in"`
+	TokensOut     int               `json:"tokens_out"`
+	Failures      int               `json:"failures"`
+	LatencyMS     int64             `json:"latency_ms"`
 }
 
 // Duration reports the wall-clock length stored for the run.
@@ -56,18 +59,24 @@ func (r *Repository) SaveTrace(ctx context.Context, t *trace.Trace) error {
 	}()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO traces (id, name, started_at, ended_at, metadata, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO traces (id, name, started_at, ended_at, metadata, source_trace_id, model, cost_usd, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			started_at = excluded.started_at,
 			ended_at = excluded.ended_at,
-			metadata = excluded.metadata`,
+			metadata = excluded.metadata,
+			source_trace_id = excluded.source_trace_id,
+			model = excluded.model,
+			cost_usd = excluded.cost_usd`,
 		t.ID,
 		t.Name,
 		t.StartedAt.UTC().Format(timeLayout),
 		formatOptionalTime(t.EndedAt),
 		string(metadata),
+		nullableText(t.SourceTraceID),
+		nullableText(t.Model),
+		t.CostUSD,
 		time.Now().UTC().Format(timeLayout),
 	)
 	if err != nil {
@@ -121,11 +130,13 @@ func (r *Repository) GetTrace(ctx context.Context, id string) (*trace.Trace, err
 		startedAt string
 		endedAt   sql.NullString
 		metadata  string
+		sourceID  sql.NullString
+		model     sql.NullString
 	)
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, name, started_at, ended_at, metadata
+		SELECT id, name, started_at, ended_at, metadata, source_trace_id, model, cost_usd
 		FROM traces WHERE id = ?`, id,
-	).Scan(&stored.ID, &stored.Name, &startedAt, &endedAt, &metadata)
+	).Scan(&stored.ID, &stored.Name, &startedAt, &endedAt, &metadata, &sourceID, &model, &stored.CostUSD)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrTraceNotFound, id)
 	}
@@ -133,6 +144,8 @@ func (r *Repository) GetTrace(ctx context.Context, id string) (*trace.Trace, err
 		return nil, fmt.Errorf("load trace %s: %w", id, err)
 	}
 
+	stored.SourceTraceID = sourceID.String
+	stored.Model = model.String
 	stored.StartedAt, err = parseTime(startedAt)
 	if err != nil {
 		return nil, fmt.Errorf("parse trace %s start: %w", id, err)
@@ -175,6 +188,7 @@ func (r *Repository) ListTraces(ctx context.Context, limit int) ([]Summary, erro
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT t.id, t.name, t.started_at, t.ended_at, t.metadata,
+			t.source_trace_id, t.model, t.cost_usd,
 			COUNT(s.id),
 			COALESCE(SUM(s.tokens_in), 0),
 			COALESCE(SUM(s.tokens_out), 0),
@@ -197,6 +211,8 @@ func (r *Repository) ListTraces(ctx context.Context, limit int) ([]Summary, erro
 			startedAt string
 			endedAt   sql.NullString
 			metadata  string
+			sourceID  sql.NullString
+			model     sql.NullString
 		)
 		if err := rows.Scan(
 			&summary.ID,
@@ -204,6 +220,9 @@ func (r *Repository) ListTraces(ctx context.Context, limit int) ([]Summary, erro
 			&startedAt,
 			&endedAt,
 			&metadata,
+			&sourceID,
+			&model,
+			&summary.CostUSD,
 			&summary.Spans,
 			&summary.TokensIn,
 			&summary.TokensOut,
@@ -212,6 +231,8 @@ func (r *Repository) ListTraces(ctx context.Context, limit int) ([]Summary, erro
 		); err != nil {
 			return nil, fmt.Errorf("list traces: %w", err)
 		}
+		summary.SourceTraceID = sourceID.String
+		summary.Model = model.String
 		if summary.StartedAt, err = parseTime(startedAt); err != nil {
 			return nil, fmt.Errorf("parse trace %s start: %w", summary.ID, err)
 		}

@@ -40,6 +40,7 @@ func NewRootCommand() *cobra.Command {
 		newIngestCommand(app),
 		newListCommand(app),
 		newShowCommand(app),
+		newReplayCommand(app),
 	)
 	return root
 }

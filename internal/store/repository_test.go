@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -34,11 +35,11 @@ func sampleTrace(id string) *trace.Trace {
 		Metadata:  map[string]string{"tag": "baseline"},
 		Spans: []trace.Span{
 			{
-				ID:       "step-1",
-				Kind:     trace.KindStep,
-				Name:     "handle ticket",
-				Input:    json.RawMessage(`{"ticket":"double charge"}`),
-				Output:   json.RawMessage(`{"status":"ok"}`),
+				ID:        "step-1",
+				Kind:      trace.KindStep,
+				Name:      "handle ticket",
+				Input:     json.RawMessage(`{"ticket":"double charge"}`),
+				Output:    json.RawMessage(`{"status":"ok"}`),
 				LatencyMS: 200,
 			},
 			{
@@ -227,5 +228,118 @@ func TestGetTraceMissing(t *testing.T) {
 	_, err := repository.GetTrace(context.Background(), "tr_missing")
 	if !errors.Is(err, ErrTraceNotFound) {
 		t.Fatalf("expected not found error, got %v", err)
+	}
+}
+
+func TestSaveTracePersistsReplayFields(t *testing.T) {
+	repository := openTestRepository(t)
+	ctx := context.Background()
+
+	original := sampleTrace("rp_replay")
+	original.SourceTraceID = "tr_source"
+	original.Model = "claude-sonnet-4-5"
+	original.CostUSD = 0.0105
+	original.Metadata["priced"] = "true"
+	if err := repository.SaveTrace(ctx, original); err != nil {
+		t.Fatalf("save replay trace: %v", err)
+	}
+
+	loaded, err := repository.GetTrace(ctx, original.ID)
+	if err != nil {
+		t.Fatalf("get replay trace: %v", err)
+	}
+	if loaded.SourceTraceID != "tr_source" || loaded.Model != "claude-sonnet-4-5" {
+		t.Fatalf("replay provenance not preserved: %+v", loaded)
+	}
+	if loaded.CostUSD != 0.0105 {
+		t.Fatalf("cost not preserved: %v", loaded.CostUSD)
+	}
+	if loaded.Metadata["priced"] != "true" {
+		t.Fatalf("metadata not preserved: %v", loaded.Metadata)
+	}
+
+	plain := sampleTrace("tr_plain")
+	plain.StartedAt = original.StartedAt.Add(-time.Hour)
+	if err := repository.SaveTrace(ctx, plain); err != nil {
+		t.Fatalf("save plain trace: %v", err)
+	}
+	loadedPlain, err := repository.GetTrace(ctx, "tr_plain")
+	if err != nil {
+		t.Fatalf("get plain trace: %v", err)
+	}
+	if loadedPlain.SourceTraceID != "" || loadedPlain.Model != "" || loadedPlain.CostUSD != 0 {
+		t.Fatalf("plain trace should have empty provenance: %+v", loadedPlain)
+	}
+
+	summaries, err := repository.ListTraces(ctx, 10)
+	if err != nil {
+		t.Fatalf("list traces: %v", err)
+	}
+	if len(summaries) != 2 || summaries[0].ID != "rp_replay" {
+		t.Fatalf("unexpected summaries %+v", summaries)
+	}
+	if summaries[0].SourceTraceID != "tr_source" || summaries[0].Model != "claude-sonnet-4-5" || summaries[0].CostUSD != 0.0105 {
+		t.Fatalf("replay fields missing from summary %+v", summaries[0])
+	}
+	if summaries[1].SourceTraceID != "" || summaries[1].Model != "" || summaries[1].CostUSD != 0 {
+		t.Fatalf("plain summary should have empty provenance %+v", summaries[1])
+	}
+}
+
+func TestMigrationsRecordSchemaVersion(t *testing.T) {
+	repository := openTestRepository(t)
+	var version int
+	if err := repository.DB().QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("expected schema version 2, got %d", version)
+	}
+}
+
+func TestOpenUpgradesVersionOneDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	script, err := migrationFiles.ReadFile("migrations/0001_init.sql")
+	if err != nil {
+		t.Fatalf("read initial migration: %v", err)
+	}
+	if _, err := legacy.Exec(string(script)); err != nil {
+		t.Fatalf("apply initial schema: %v", err)
+	}
+	if _, err := legacy.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatalf("set legacy version: %v", err)
+	}
+	if _, err := legacy.Exec(`
+		INSERT INTO traces (id, name, started_at, metadata, created_at)
+		VALUES ('tr_legacy', 'legacy trace', '2026-02-11T09:00:00Z', '{}', '2026-02-11T09:00:00Z')`); err != nil {
+		t.Fatalf("insert legacy trace: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy database: %v", err)
+	}
+
+	repository, err := Open(path)
+	if err != nil {
+		t.Fatalf("open upgraded database: %v", err)
+	}
+	defer repository.Close()
+
+	var version int
+	if err := repository.DB().QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read upgraded version: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("expected upgraded version 2, got %d", version)
+	}
+	loaded, err := repository.GetTrace(context.Background(), "tr_legacy")
+	if err != nil {
+		t.Fatalf("load legacy trace: %v", err)
+	}
+	if loaded.Name != "legacy trace" || loaded.SourceTraceID != "" || loaded.Model != "" || loaded.CostUSD != 0 {
+		t.Fatalf("legacy trace not preserved: %+v", loaded)
 	}
 }

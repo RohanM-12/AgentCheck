@@ -15,6 +15,9 @@ type treeNode struct {
 func RenderTree(t *Trace) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s  %s\n", t.Name, t.ID)
+	if line := ReplaySummary(t); line != "" {
+		fmt.Fprintf(&out, "  %s\n", line)
+	}
 	fmt.Fprintf(&out, "  %s\n", TraceSummary(t))
 
 	index := make(map[string]*treeNode, len(t.Spans))
@@ -63,6 +66,42 @@ func FormatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dms", d.Milliseconds())
 	}
 	return fmt.Sprintf("%.2fs", d.Seconds())
+}
+
+// FormatCost renders a USD amount with enough precision to see small call costs.
+func FormatCost(usd float64) string {
+	if usd == 0 {
+		return "$0.0000"
+	}
+	if usd < 0.0001 {
+		return fmt.Sprintf("$%.6f", usd)
+	}
+	return fmt.Sprintf("$%.4f", usd)
+}
+
+// CostLabel renders the cost of a trace, marking replays whose model had no
+// entry in the price table.
+func CostLabel(t *Trace) string {
+	if t.Metadata["priced"] == "false" {
+		return "unpriced"
+	}
+	return FormatCost(t.CostUSD)
+}
+
+// ReplaySummary describes provenance for a replayed trace, or returns an empty
+// string when the trace was not produced by replay.
+func ReplaySummary(t *Trace) string {
+	parts := make([]string, 0, 3)
+	if t.SourceTraceID != "" {
+		parts = append(parts, "replay of "+t.SourceTraceID)
+	}
+	if t.Model != "" {
+		parts = append(parts, "model "+t.Model)
+	}
+	if t.Model != "" || t.SourceTraceID != "" || t.Metadata["priced"] != "" {
+		parts = append(parts, "cost "+CostLabel(t))
+	}
+	return strings.Join(parts, " · ")
 }
 
 func renderNode(out *strings.Builder, node *treeNode, prefix string, last bool) {

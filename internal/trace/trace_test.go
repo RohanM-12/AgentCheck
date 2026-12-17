@@ -186,3 +186,83 @@ func TestDecodeJSONLPreservesRawPayloads(t *testing.T) {
 		t.Fatalf("unexpected output payload %s", span.Output)
 	}
 }
+
+func TestFormatCost(t *testing.T) {
+	cases := map[float64]string{
+		0:       "$0.0000",
+		0.024:   "$0.0240",
+		0.0105:  "$0.0105",
+		0.00005: "$0.000050",
+		1.23456: "$1.2346",
+	}
+	for usd, expected := range cases {
+		if actual := FormatCost(usd); actual != expected {
+			t.Errorf("FormatCost(%v) = %q, want %q", usd, actual, expected)
+		}
+	}
+}
+
+func TestCostLabel(t *testing.T) {
+	if label := CostLabel(&Trace{CostUSD: 0.0105, Metadata: map[string]string{"priced": "true"}}); label != "$0.0105" {
+		t.Fatalf("unexpected priced label %q", label)
+	}
+	if label := CostLabel(&Trace{Metadata: map[string]string{"priced": "false"}}); label != "unpriced" {
+		t.Fatalf("unexpected unpriced label %q", label)
+	}
+	if label := CostLabel(&Trace{}); label != "$0.0000" {
+		t.Fatalf("unexpected default label %q", label)
+	}
+}
+
+func TestReplaySummary(t *testing.T) {
+	plain := &Trace{ID: "tr_1", Name: "demo"}
+	if summary := ReplaySummary(plain); summary != "" {
+		t.Fatalf("expected no replay summary for recorded trace, got %q", summary)
+	}
+
+	replayed := &Trace{
+		SourceTraceID: "tr_source",
+		Model:         "claude-sonnet-4-5",
+		CostUSD:       0.024,
+		Metadata:      map[string]string{"priced": "true"},
+	}
+	expected := "replay of tr_source · model claude-sonnet-4-5 · cost $0.0240"
+	if summary := ReplaySummary(replayed); summary != expected {
+		t.Fatalf("unexpected replay summary %q", summary)
+	}
+
+	unpriced := &Trace{
+		SourceTraceID: "tr_source",
+		Model:         "mystery",
+		Metadata:      map[string]string{"priced": "false"},
+	}
+	if summary := ReplaySummary(unpriced); !strings.Contains(summary, "cost unpriced") {
+		t.Fatalf("expected unpriced summary, got %q", summary)
+	}
+}
+
+func TestRenderTreeIncludesReplayHeader(t *testing.T) {
+	recorded := &Trace{
+		ID:            "rp_1",
+		Name:          "demo",
+		SourceTraceID: "tr_source",
+		Model:         "claude-sonnet-4-5",
+		CostUSD:       0.024,
+		Metadata:      map[string]string{"priced": "true"},
+		Spans: []Span{
+			{ID: "step-1", Kind: KindStep, Name: "plan"},
+		},
+	}
+
+	expected := strings.Join([]string{
+		"demo  rp_1",
+		"  replay of tr_source · model claude-sonnet-4-5 · cost $0.0240",
+		"  1 span · 0 tok · 0ms",
+		"└─ step plan",
+		"",
+	}, "\n")
+
+	if rendered := RenderTree(recorded); rendered != expected {
+		t.Fatalf("unexpected tree:\n%s\nexpected:\n%s", rendered, expected)
+	}
+}

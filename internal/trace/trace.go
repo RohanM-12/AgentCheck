@@ -38,12 +38,15 @@ func (u Usage) Total() int {
 
 // Trace is one recorded agent run, stored as a tree of spans.
 type Trace struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	StartedAt time.Time         `json:"started_at"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
-	Metadata  map[string]string `json:"metadata,omitempty"`
-	Spans     []Span            `json:"spans"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	StartedAt     time.Time         `json:"started_at"`
+	EndedAt       *time.Time        `json:"ended_at,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+	SourceTraceID string            `json:"source_trace_id,omitempty"`
+	Model         string            `json:"model,omitempty"`
+	CostUSD       float64           `json:"cost_usd,omitempty"`
+	Spans         []Span            `json:"spans"`
 }
 
 // Span is a single unit of work inside a trace.

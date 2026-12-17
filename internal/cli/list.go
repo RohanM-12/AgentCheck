@@ -59,18 +59,37 @@ func runList(ctx context.Context, out io.Writer, app *application, options *list
 	}
 
 	writer := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(writer, "ID\tSTARTED\tSPANS\tTOKENS\tDURATION\tNAME")
+	fmt.Fprintln(writer, "ID\tSTARTED\tSPANS\tTOKENS\tDURATION\tCOST\tMODEL\tNAME")
 	for _, summary := range summaries {
-		fmt.Fprintf(writer, "%s\t%s\t%d\t%d\t%s\t%s\n",
+		fmt.Fprintf(writer, "%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n",
 			summary.ID,
 			formatTimestamp(summary.StartedAt),
 			summary.Spans,
 			summary.TokensIn+summary.TokensOut,
 			durationLabel(summary.Duration()),
+			summaryCostLabel(summary),
+			summaryModelLabel(summary),
 			summaryLabel(summary),
 		)
 	}
 	return writer.Flush()
+}
+
+func summaryCostLabel(summary store.Summary) string {
+	if summary.Model == "" && summary.SourceTraceID == "" {
+		return "-"
+	}
+	if summary.Metadata["priced"] == "false" {
+		return "unpriced"
+	}
+	return trace.FormatCost(summary.CostUSD)
+}
+
+func summaryModelLabel(summary store.Summary) string {
+	if summary.Model == "" {
+		return "-"
+	}
+	return summary.Model
 }
 
 func formatTimestamp(value time.Time) string {
