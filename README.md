@@ -163,12 +163,182 @@ Retryable failures are HTTP 429, 408, 5xx and network errors. Backoff doubles fr
 `--retry-base`, is capped at `--retry-max`, applies jitter in `[0.5, 1.0]`, and honors a
 `Retry-After` header when longer. Other 4xx responses fail immediately.
 
+## Evaluate suites
+
+An eval suite is a YAML file that maps recorded traces to assertions. Suite and case
+repeats default to `1`; unknown fields are rejected. `provider` and `base_url` default to
+the replay defaults (`anthropic` when omitted, or `openai-compatible` at
+`http://localhost:1234/v1`), and `--model`, `--provider`, `--base-url` override the suite.
+
+```yaml
+name: support triage
+model: claude-sonnet-4-5
+provider: anthropic
+repeat: 1
+judge:
+  model: claude-haiku-4-5
+  provider: anthropic
+  threshold: 0.7
+cases:
+  - name: double charge reply
+    trace: tr_triage_replayable
+    assertions:
+      - type: contains
+        value: refund
+      - type: regex
+        pattern: "(?i)(refund|duplicate)"
+      - type: tool_sequence
+        tools: [crm.lookup, email.send]
+      - type: forbidden_tools
+        tools: [email.delete]
+      - type: max_steps
+        value: 6
+      - type: max_cost
+        value: 0.01
+      - type: max_latency
+        value: 10s
+      - type: llm_judge
+        rubric: Confirms the duplicate charge and states that a refund is on its way.
+  - name: lookup before replying
+    trace: tr_triage_replayable
+    repeat: 2
+    assertions:
+      - type: json_schema
+        target: tool:crm.lookup
+        schema:
+          type: object
+          required: [plan, open_invoices]
+```
+
+Every case needs a unique `name`, a `trace` id or unique prefix already stored in SQLite,
+and at least one assertion. A suite needs a `name` and at least one case.
+
+| Assertion | Fields | Passes when |
+| --- | --- | --- |
+| `contains` | `value` string, optional `target` | target text contains `value` |
+| `regex` | `pattern`, optional `target` | target text matches the regular expression |
+| `json_schema` | `schema` inline YAML mapping or JSON string, optional `target` | target text parses as JSON and validates against the schema |
+| `tool_sequence` | `tools` list | tool spans contain the listed names in order (not necessarily contiguous) |
+| `forbidden_tools` | `tools` list | none of the listed tools was called |
+| `max_steps` | `value` integer >= 1 | number of `llm` + `tool` spans is at most `value` |
+| `max_cost` | `value` number > 0 | replayed trace cost is at most `value`; unpriced traces fail |
+| `max_latency` | `value` duration (`10s`, `500ms`) or integer milliseconds | replayed trace latency is at most `value` |
+| `llm_judge` | `rubric`, optional `target`, optional `threshold` | judge model scores the rubric from `0` to `1` at or above the threshold |
+
+Targets: `output` (default, text of the last `llm` span), `trace` (every span's kind,
+name and output), `tool:<name>` (last output of that recorded tool) and `span:<id>`. The
+first missing target fails the assertion.
+
+`llm_judge` asks the configured judge model for a JSON verdict
+`{"score": 0.0..1.0, "reason": "..."}`. The judge `model` must be set in the suite or
+passed with `--judge-model`; its provider defaults to the target provider and its base URL
+defaults to the target base URL when the provider matches. `threshold` on an assertion
+defaults to `judge.threshold`, which defaults to `0.7`. Verdicts are cached on disk with
+the same `--cache-dir`/`--no-cache` switch as replay responses, and judge model, cost,
+`cached` and `unpriced` are stored on each assertion result. An unpriced judge model is
+reported as unpriced instead of failing the assertion.
+
+```sh
+tracecheck ingest examples/traces/replayable-triage.jsonl
+tracecheck eval --suite examples/suites/support-triage.yaml \
+  --provider openai-compatible --base-url http://localhost:1234/v1 \
+  --model local-model --tag main
+```
+
+```
+eval support triage · model local-model · run ev_452c8a03db83 · tag main
+PASS  double charge reply      1/1  100%  8 assertions  $0.0000
+PASS  lookup before replying   1/1  100%  2 assertions  $0.0000
+eval 2/2 cases passed · 2/2 repeats · cost $0.0000
+```
+
+Each invocation stores a run (`ev_` id, suite, model, tag, suite YAML and every case
+repeat). Case cost is the replayed trace cost plus judge costs; a case with an unpriced
+replay is marked `unpriced` and excluded from the priced total.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--suite` | required | path to the YAML suite |
+| `--model` | suite `model` | override the target model |
+| `--provider` | suite `provider` or `anthropic` | `anthropic` or `openai-compatible` |
+| `--base-url` | provider/suite default | override provider endpoint |
+| `--api-key` | env fallback | provider API key |
+| `--repeat` | suite/case repeat or `1` | override repeats for every case |
+| `--tag` | empty | label the run (branch, commit or CI id) for baseline selection |
+| `--concurrency` | `4` | case repeats evaluated in parallel |
+| `--json` | `false` | print the stored run as JSON (usable as a baseline file) |
+| `--cache-dir` | `.tracecheck/cache` | replay and judge verdict cache directory |
+| `--no-cache` | `false` | bypass cache reads and writes |
+| `--max-attempts` | `4` | provider attempts per call |
+| `--retry-base`, `--retry-max` | `500ms`, `8s` | retry backoff bounds |
+| `--judge-model`, `--judge-provider`, `--judge-base-url`, `--judge-api-key` | suite/env | override judge settings |
+| `--no-judge` | `false` | skip judge setup; `llm_judge` assertions fail |
+| `--allow-failures` | `false` | exit 0 even when cases fail |
+
+Failed assertions and replay errors are printed under each failing case. Without
+`--allow-failures`, any failing case makes `eval` exit nonzero after storing the run.
+
+## Compare runs and reports
+
+`compare` diffs a current eval run against a baseline by case and by assertion. Cases
+are matched by name; assertions are matched by `type|target` with duplicate keys suffixed
+`#2`, `#3`, ... in order. Statuses:
+
+- `regressed` — current pass rate is lower than baseline.
+- `improved` — current pass rate is higher than baseline.
+- `unchanged` — pass rate is identical and either 0% or 100% for both.
+- `flaky` — pass rate is identical but mixed (between 0% and 100%).
+- `new` / `removed` — the case or assertion exists only in the current or baseline run.
+
+A replay error is recorded as a synthetic `replay|` assertion so provider failures show
+up as assertion regressions. Baseline and current can be selected by run id or unique
+prefix, tag, or JSON file (an `eval --json` output):
+
+```sh
+tracecheck compare --suite "support triage" --baseline-tag main --current-tag pr-7 \
+  --junit junit.xml --markdown eval-summary.md
+```
+
+With `--suite` and no `--current*`, the latest run for that suite (optionally restricted
+to `--current-tag`) is used; the baseline must be chosen explicitly with `--baseline`,
+`--baseline-tag` or `--baseline-file`. For CI, pin both sides to files:
+`--baseline-file main.json --current-file pr.json`.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--suite` | empty | suite name to select the latest current run and verify both runs belong to it |
+| `--baseline` | empty | baseline eval run id or unique prefix |
+| `--baseline-tag` | empty | latest baseline run with this tag |
+| `--baseline-file` | empty | baseline JSON file from `eval --json` |
+| `--current`, `--current-tag`, `--current-file` | empty | current run selector; defaults to the latest run for `--suite` |
+| `--max-regressions` | `0` | allowed regressed cases before failing |
+| `--min-pass-rate` | `1.0` | minimum current pass rate per case (0 disables) |
+| `--fail-on-flaky` | `false` | fail when any case has a mixed pass rate |
+| `--json` | `false` | print the comparison report as JSON |
+| `--junit` | empty | write JUnit XML report to this path |
+| `--markdown` | empty | write a Markdown summary (suitable for PR comments/step summaries) |
+
+Threshold violations are printed (or included in JSON output), reports are still written,
+and `compare` exits nonzero. The JUnit report emits one `testcase` per case, with failure
+details per regressed/failing assertion; the Markdown report contains a case table and
+sections for regressions, improvements, flaky, new and removed cases.
+
+### CI workflow
+
+`.github/workflows/agent-eval.yml` runs vet and race tests, builds `tracecheck`, ingests
+`examples/traces/replayable-triage.jsonl`, evaluates
+`examples/suites/support-triage.yaml` on pushes to `main` tagged `main`, and on pull
+requests evaluates the PR tagged `pr-<number>` then compares against the latest `main`
+run, publishing `junit.xml`, `eval-summary.md` and `eval-pr.json` artifacts. The eval job
+needs `ANTHROPIC_API_KEY` in repository secrets and skips itself when the secret is unset.
+
 ## Storage
 
 SQLite through the pure-Go `modernc.org/sqlite` driver, so the binary has no external
 dependencies. Schema migrations are embedded and tracked with `PRAGMA user_version`.
 Version 1 creates `traces` and `spans`; version 2 adds `source_trace_id`, `model` and
-`cost_usd` to `traces`.
+`cost_usd` to `traces`; version 3 adds `eval_runs` and `eval_cases` for eval runs and
+their case repeats.
 
 ## Layout
 
@@ -179,8 +349,13 @@ internal/store        SQLite repository and embedded migrations
 internal/provider     provider contract, Anthropic, OpenAI-compatible, pricing, retry
 internal/cache        on-disk response cache
 internal/replay       replay engine and bounded worker pool
-internal/cli          cobra commands: ingest, list, show, replay, version
+internal/score        eval suites, assertions, llm judge, eval engine
+internal/compare      baseline-to-current run diffing and thresholds
+internal/report       JUnit XML and Markdown comparison reports
+internal/cli          cobra commands: ingest, list, show, replay, eval, compare, version
 examples/traces       sample traces
+examples/suites       sample eval suites
+.github/workflows     CI eval workflow
 ```
 
 ## Development
@@ -196,4 +371,9 @@ make demo
 - [x] Phase 2: provider interface, Anthropic and OpenAI-compatible providers, price table,
       replay with recorded tool outputs, worker pool, response cache, retry/backoff,
       persisted replay runs
-- [ ] Phase 3: assertions and suite config
+- [x] Phase 3: assertions (contains, regex, json_schema, tool_sequence,
+      forbidden_tools, max_steps, max_cost, max_latency, llm_judge), YAML suite config,
+      cached LLM judge, eval engine with repeat worker pool, persisted eval runs and
+      `eval` command
+- [x] Phase 4: regression diffing by case and assertion, thresholds, JSON/JUnit/Markdown
+      reports, baseline pinning, `compare` command, example suite and CI workflow

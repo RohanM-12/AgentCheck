@@ -41,6 +41,8 @@ func NewRootCommand() *cobra.Command {
 		newListCommand(app),
 		newShowCommand(app),
 		newReplayCommand(app),
+		newEvalCommand(app),
+		newCompareCommand(app),
 	)
 	return root
 }

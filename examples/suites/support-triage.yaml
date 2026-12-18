@@ -1,0 +1,43 @@
+name: support triage
+model: claude-sonnet-4-5
+provider: anthropic
+repeat: 1
+judge:
+  model: claude-haiku-4-5
+  provider: anthropic
+  threshold: 0.7
+cases:
+  - name: double charge reply
+    trace: tr_triage_replayable
+    assertions:
+      - type: contains
+        value: refund
+      - type: regex
+        pattern: "(?i)(refund|duplicate)"
+      - type: tool_sequence
+        tools: [crm.lookup, email.send]
+      - type: forbidden_tools
+        tools: [email.delete]
+      - type: max_steps
+        value: 6
+      - type: max_cost
+        value: 0.01
+      - type: max_latency
+        value: 10s
+      - type: llm_judge
+        rubric: Confirms the duplicate charge, apologizes and states that a refund is on the way without inventing account details.
+  - name: lookup before replying
+    trace: tr_triage_replayable
+    assertions:
+      - type: json_schema
+        target: tool:crm.lookup
+        schema:
+          type: object
+          required: [plan, open_invoices]
+          properties:
+            plan:
+              type: string
+            open_invoices:
+              type: integer
+      - type: contains
+        value: refund

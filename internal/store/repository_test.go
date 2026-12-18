@@ -292,8 +292,8 @@ func TestMigrationsRecordSchemaVersion(t *testing.T) {
 	if err := repository.DB().QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("expected schema version 2, got %d", version)
+	if version != 3 {
+		t.Fatalf("expected schema version 3, got %d", version)
 	}
 }
 
@@ -332,8 +332,8 @@ func TestOpenUpgradesVersionOneDatabase(t *testing.T) {
 	if err := repository.DB().QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatalf("read upgraded version: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("expected upgraded version 2, got %d", version)
+	if version != 3 {
+		t.Fatalf("expected upgraded version 3, got %d", version)
 	}
 	loaded, err := repository.GetTrace(context.Background(), "tr_legacy")
 	if err != nil {

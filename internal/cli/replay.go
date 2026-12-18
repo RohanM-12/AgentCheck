@@ -194,13 +194,29 @@ func validateReplayOptions(options *replayOptions) error {
 	return nil
 }
 
-func buildProvider(options *replayOptions) (resolvedProvider, error) {
-	if options.providerName == openAIProviderName {
-		baseURL := strings.TrimSpace(options.baseURL)
+func validateProviderName(name string) error {
+	if name != defaultProvider && name != openAIProviderName {
+		return fmt.Errorf("unknown provider %q: use %s or %s", name, defaultProvider, openAIProviderName)
+	}
+	return nil
+}
+
+type providerSettings struct {
+	name    string
+	baseURL string
+	apiKey  string
+}
+
+func buildProviderFrom(settings providerSettings) (resolvedProvider, error) {
+	if err := validateProviderName(settings.name); err != nil {
+		return resolvedProvider{}, err
+	}
+	if settings.name == openAIProviderName {
+		baseURL := strings.TrimSpace(settings.baseURL)
 		if baseURL == "" {
 			baseURL = provider.DefaultOpenAIBaseURL
 		}
-		apiKey := strings.TrimSpace(options.apiKey)
+		apiKey := strings.TrimSpace(settings.apiKey)
 		if apiKey == "" {
 			apiKey = os.Getenv(openAIKeyEnv)
 		}
@@ -215,13 +231,21 @@ func buildProvider(options *replayOptions) (resolvedProvider, error) {
 		}, nil
 	}
 
-	apiKey := strings.TrimSpace(options.apiKey)
+	apiKey := strings.TrimSpace(settings.apiKey)
 	if apiKey == "" {
 		apiKey = os.Getenv(anthropicKeyEnv)
 	}
-	client, err := provider.NewAnthropic(provider.AnthropicOptions{APIKey: apiKey, BaseURL: options.baseURL})
+	client, err := provider.NewAnthropic(provider.AnthropicOptions{APIKey: apiKey, BaseURL: settings.baseURL})
 	if err != nil {
 		return resolvedProvider{}, err
 	}
 	return resolvedProvider{provider: client, namespace: client.Name()}, nil
+}
+
+func buildProvider(options *replayOptions) (resolvedProvider, error) {
+	return buildProviderFrom(providerSettings{
+		name:    options.providerName,
+		baseURL: options.baseURL,
+		apiKey:  options.apiKey,
+	})
 }

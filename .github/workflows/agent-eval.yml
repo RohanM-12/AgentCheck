@@ -1,0 +1,94 @@
+name: agent eval
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  eval:
+    runs-on: ubuntu-latest
+    needs: test
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - run: make build
+      - name: Restore eval database
+        uses: actions/cache@v4
+        with:
+          path: .tracecheck
+          key: tracecheck-db-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            tracecheck-db-main-
+      - name: Ingest sample trace
+        run: ./bin/tracecheck --db .tracecheck/ci.db ingest examples/traces/replayable-triage.jsonl
+      - name: Evaluate main baseline
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        env:
+          MODEL: ${{ vars.TRACECHECK_MODEL || 'claude-sonnet-4-5' }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "ANTHROPIC_API_KEY is not configured; skipping eval"
+            exit 0
+          fi
+          ./bin/tracecheck --db .tracecheck/ci.db eval \
+            --suite examples/suites/support-triage.yaml \
+            --model "$MODEL" \
+            --tag main \
+            --json > eval-main.json
+      - name: Evaluate pull request and compare against main
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "ANTHROPIC_API_KEY is not configured; skipping eval"
+            exit 0
+          fi
+          ./bin/tracecheck --db .tracecheck/ci.db eval \
+            --suite examples/suites/support-triage.yaml \
+            --tag "pr-${{ github.event.pull_request.number }}" \
+            --allow-failures \
+            --json > eval-pr.json
+          ./bin/tracecheck --db .tracecheck/ci.db compare \
+            --suite "support triage" \
+            --baseline-tag main \
+            --current-tag "pr-${{ github.event.pull_request.number }}" \
+            --junit junit.xml \
+            --markdown eval-summary.md
+      - name: Publish eval summary
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          if [ -f eval-summary.md ]; then
+            cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload eval reports
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-eval
+          path: |
+            junit.xml
+            eval-summary.md
+            eval-pr.json
+          if-no-files-found: ignore
