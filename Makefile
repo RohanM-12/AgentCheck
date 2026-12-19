@@ -7,13 +7,17 @@ LDFLAGS := -s -w \
 	-X github.com/RohanM-12/AgentCheck/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/RohanM-12/AgentCheck/internal/buildinfo.Date=$(DATE)
 
-.PHONY: build install test lint clean demo
+.PHONY: build install test lint web clean demo
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/tracecheck
 
 install:
 	go install -ldflags "$(LDFLAGS)" ./cmd/tracecheck
+
+web:
+	npm ci --prefix web
+	npm run build --prefix web
 
 test:
 	go test ./...

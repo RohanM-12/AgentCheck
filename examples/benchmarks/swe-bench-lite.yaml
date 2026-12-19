@@ -1,0 +1,40 @@
+name: swe-bench-lite
+dataset: princeton-nlp/SWE-bench_Lite
+split: test
+instances:
+  - astropy__astropy-12907
+  - astropy__astropy-14182
+  - astropy__astropy-14365
+  - astropy__astropy-14995
+  - astropy__astropy-6938
+  - astropy__astropy-7746
+  - django__django-10914
+  - django__django-10924
+  - django__django-11001
+  - django__django-11019
+  - django__django-11039
+  - django__django-11049
+  - django__django-11099
+  - django__django-11133
+  - django__django-11179
+  - django__django-11283
+  - django__django-11422
+  - django__django-11564
+  - django__django-11583
+  - django__django-11620
+variants:
+  - name: swe-bench-baseline
+    model: claude-sonnet-4-5
+    prompt: concise-fix
+    system_prompt: |
+      You are a software engineer resolving a GitHub issue in the checked-out repository.
+      Inspect the relevant files, make the smallest correct code change, and finish by
+      exporting a unified diff of your changes as the model_patch.
+  - name: swe-bench-guided
+    model: claude-sonnet-4-5
+    prompt: plan-edit-verify
+    system_prompt: |
+      You are a software engineer resolving a GitHub issue in the checked-out repository.
+      First write a short plan identifying the failing behavior and the files to change.
+      Then apply the smallest correct edit and run focused checks when available.
+      Finish by exporting a unified diff of your changes as the model_patch.

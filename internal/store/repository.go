@@ -186,7 +186,16 @@ func (r *Repository) ListTraces(ctx context.Context, limit int) ([]Summary, erro
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := r.db.QueryContext(ctx, `
+	return r.listTraceSummaries(ctx, limit)
+}
+
+// ListAllTraces returns every stored trace summary, newest first, without a limit.
+func (r *Repository) ListAllTraces(ctx context.Context) ([]Summary, error) {
+	return r.listTraceSummaries(ctx, 0)
+}
+
+func (r *Repository) listTraceSummaries(ctx context.Context, limit int) ([]Summary, error) {
+	query := `
 		SELECT t.id, t.name, t.started_at, t.ended_at, t.metadata,
 			t.source_trace_id, t.model, t.cost_usd,
 			COUNT(s.id),
@@ -197,14 +206,23 @@ func (r *Repository) ListTraces(ctx context.Context, limit int) ([]Summary, erro
 		FROM traces t
 		LEFT JOIN spans s ON s.trace_id = t.id
 		GROUP BY t.id
-		ORDER BY t.started_at DESC, t.id
-		LIMIT ?`, limit)
+		ORDER BY t.started_at DESC, t.id`
+	args := make([]any, 0, 1)
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list traces: %w", err)
 	}
 	defer rows.Close()
 
-	summaries := make([]Summary, 0, limit)
+	capacity := 50
+	if limit > 0 {
+		capacity = limit
+	}
+	summaries := make([]Summary, 0, capacity)
 	for rows.Next() {
 		var (
 			summary   Summary

@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   test:
@@ -17,6 +18,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
       - run: go vet ./...
       - run: go test -race ./...
 
@@ -92,3 +100,36 @@ jobs:
             eval-summary.md
             eval-pr.json
           if-no-files-found: ignore
+      - name: Post or update pull request summary comment
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ ! -f eval-summary.md ]; then
+            echo "No eval summary was produced; skipping PR comment"
+            exit 0
+          fi
+          {
+            echo "<!-- tracecheck-eval-summary -->"
+            echo "## tracecheck eval"
+            echo
+            cat eval-summary.md
+            if [ -f eval-pr.json ]; then
+              echo
+              echo "<details><summary>Current eval run JSON</summary>"
+              echo
+              echo '```json'
+              cat eval-pr.json
+              echo
+              echo '```'
+              echo "</details>"
+            fi
+          } > comment-body.md
+          existing_id="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate \
+            --jq '.[] | select(.body | contains("<!-- tracecheck-eval-summary -->")) | .id' | head -n 1)"
+          if [ -n "$existing_id" ]; then
+            jq -Rs '{body: .}' comment-body.md | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing_id}" --input - > /dev/null
+          else
+            jq -Rs '{body: .}' comment-body.md | gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - > /dev/null
+          fi

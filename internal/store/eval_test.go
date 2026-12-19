@@ -252,3 +252,33 @@ func TestEvalCaseCascadeDelete(t *testing.T) {
 		t.Fatalf("expected cascade delete, %d rows remain", remaining)
 	}
 }
+
+func TestListEvalFacets(t *testing.T) {
+	repository := openTestRepository(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	for _, run := range []*score.Run{
+		sampleEvalRun("ev_f1", "beta", "main", base),
+		sampleEvalRun("ev_f2", "alpha", "pr-1", base.Add(time.Minute)),
+		sampleEvalRun("ev_f3", "alpha", "", base.Add(2*time.Minute)),
+		sampleEvalRun("ev_f4", "beta", "main", base.Add(3*time.Minute)),
+	} {
+		if err := repository.SaveEvalRun(ctx, run); err != nil {
+			t.Fatalf("save %s: %v", run.ID, err)
+		}
+	}
+	facets, err := repository.ListEvalFacets(ctx)
+	if err != nil {
+		t.Fatalf("facets: %v", err)
+	}
+	if len(facets.Suites) != 2 || facets.Suites[0] != "alpha" || facets.Suites[1] != "beta" {
+		t.Fatalf("unexpected suites %v", facets.Suites)
+	}
+	if len(facets.Tags) != 2 || facets.Tags[0] != "main" || facets.Tags[1] != "pr-1" {
+		t.Fatalf("unexpected tags %v", facets.Tags)
+	}
+	empty := openTestRepository(t)
+	if facets, err := empty.ListEvalFacets(ctx); err != nil || len(facets.Suites) != 0 || len(facets.Tags) != 0 || facets.Suites == nil || facets.Tags == nil {
+		t.Fatalf("unexpected empty facets %+v err %v", facets, err)
+	}
+}

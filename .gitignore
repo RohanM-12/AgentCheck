@@ -1,5 +1,7 @@
 bin/
-dist/
+/dist/
+web/node_modules/
+web/dist/
 .tracecheck/
 *.db
 *.db-shm

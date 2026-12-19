@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -19,7 +22,9 @@ type application struct {
 
 // Execute runs the tracecheck command line.
 func Execute() error {
-	return NewRootCommand().Execute()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return NewRootCommand().ExecuteContext(ctx)
 }
 
 // NewRootCommand builds the command tree with every phase one subcommand attached.
@@ -43,6 +48,8 @@ func NewRootCommand() *cobra.Command {
 		newReplayCommand(app),
 		newEvalCommand(app),
 		newCompareCommand(app),
+		newViewCommand(app),
+		newBenchmarkCommand(app),
 	)
 	return root
 }

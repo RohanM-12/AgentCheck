@@ -59,7 +59,7 @@ func newEvalCommand(app *application) *cobra.Command {
 	}
 
 	flags := command.Flags()
-	flags.StringVar(&options.suitePath, "suite", "", "path to a YAML eval suite (required)")
+	flags.StringVarP(&options.suitePath, "suite", "c", "", "path to a YAML eval suite (required)")
 	flags.StringVar(&options.model, "model", "", "override the target model from the suite")
 	flags.StringVar(&options.providerName, "provider", "", "override provider: anthropic or openai-compatible")
 	flags.StringVar(&options.baseURL, "base-url", "", "override provider base url")
@@ -173,7 +173,16 @@ func runEval(ctx context.Context, out io.Writer, app *application, options *eval
 		Tag:         options.tag,
 		SuiteYAML:   string(suiteData),
 		Replay: func(ctx context.Context, recorded *trace.Trace) (replay.Result, error) {
-			return replay.Trace(ctx, recorded, replayOptions)
+			result, err := replay.Trace(ctx, recorded, replayOptions)
+			if err != nil {
+				return result, err
+			}
+			if result.Trace != nil {
+				if err := repository.SaveTrace(ctx, result.Trace); err != nil {
+					return replay.Result{}, fmt.Errorf("save replayed trace %s: %w", result.Trace.ID, err)
+				}
+			}
+			return result, nil
 		},
 	})
 	if err != nil {

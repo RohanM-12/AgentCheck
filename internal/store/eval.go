@@ -19,11 +19,19 @@ type EvalFilter struct {
 	Limit int
 }
 
-// ErrEvalRunNotFound is returned when no stored eval run matches an identifier.
-var ErrEvalRunNotFound = errors.New("eval run not found")
+// EvalFacets lists the distinct suites and tags stored across eval runs.
+type EvalFacets struct {
+	Suites []string `json:"suites"`
+	Tags   []string `json:"tags"`
+}
 
-// ErrAmbiguousEvalRun is returned when a run id prefix matches more than one run.
-var ErrAmbiguousEvalRun = errors.New("eval run prefix is ambiguous")
+var (
+	// ErrEvalRunNotFound is returned when no stored eval run matches an identifier.
+	ErrEvalRunNotFound = errors.New("eval run not found")
+
+	// ErrAmbiguousEvalRun is returned when a run id prefix matches more than one run.
+	ErrAmbiguousEvalRun = errors.New("eval run prefix is ambiguous")
+)
 
 // SaveEvalRun writes a run with its case results atomically. Re-saving the same
 // run id replaces the previous case rows.
@@ -292,6 +300,40 @@ func (r *Repository) ListEvalRuns(ctx context.Context, filter EvalFilter) ([]sco
 		return nil, fmt.Errorf("list eval runs: %w", err)
 	}
 	return summaries, nil
+}
+
+// ListEvalFacets returns the sorted distinct suites and non-empty tags of stored runs.
+func (r *Repository) ListEvalFacets(ctx context.Context) (EvalFacets, error) {
+	facets := EvalFacets{Suites: []string{}, Tags: []string{}}
+	suites, err := r.evalColumn(ctx, `SELECT DISTINCT suite_name FROM eval_runs ORDER BY suite_name`)
+	if err != nil {
+		return facets, err
+	}
+	tags, err := r.evalColumn(ctx, `SELECT DISTINCT tag FROM eval_runs WHERE tag IS NOT NULL AND tag <> '' ORDER BY tag`)
+	if err != nil {
+		return facets, err
+	}
+	return EvalFacets{Suites: suites, Tags: tags}, nil
+}
+
+func (r *Repository) evalColumn(ctx context.Context, query string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list eval facets: %w", err)
+	}
+	defer rows.Close()
+	values := make([]string, 0)
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, fmt.Errorf("scan eval facet: %w", err)
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list eval facets: %w", err)
+	}
+	return values, nil
 }
 
 // LatestEvalRun returns the newest matching run with its case results.

@@ -130,7 +130,7 @@ func Evaluate(ctx context.Context, options EvalOptions) (*Run, error) {
 	started := now().UTC()
 	runID := options.RunID
 	if runID == "" {
-		runID = newRunID(options.Suite.Name, options.Suite.Model, started)
+		runID = NewRunID(options.Suite.Name, options.Suite.Model, started)
 	}
 	results := make([]CaseResult, len(jobs))
 
@@ -325,7 +325,8 @@ func containsText(values []string, wanted string) bool {
 	return false
 }
 
-func newRunID(suite, model string, started time.Time) string {
+// NewRunID derives a unique eval run identifier from the suite, model and time.
+func NewRunID(suite, model string, started time.Time) string {
 	sequence := runSequence.Add(1)
 	seed := fmt.Sprintf("%s|%s|%d|%d", suite, model, started.UnixNano(), sequence)
 	sum := sha256.Sum256([]byte(seed))

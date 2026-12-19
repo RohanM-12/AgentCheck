@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -341,5 +342,33 @@ func TestOpenUpgradesVersionOneDatabase(t *testing.T) {
 	}
 	if loaded.Name != "legacy trace" || loaded.SourceTraceID != "" || loaded.Model != "" || loaded.CostUSD != 0 {
 		t.Fatalf("legacy trace not preserved: %+v", loaded)
+	}
+}
+
+func TestListAllTracesReturnsEveryTrace(t *testing.T) {
+	repository := openTestRepository(t)
+	ctx := context.Background()
+	started := time.Date(2026, 2, 11, 9, 0, 0, 0, time.UTC)
+	for index := 0; index < 60; index++ {
+		trace := sampleTrace(fmt.Sprintf("tr_%02d", index))
+		trace.StartedAt = started.Add(time.Duration(index) * time.Second)
+		trace.EndedAt = nil
+		if err := repository.SaveTrace(ctx, trace); err != nil {
+			t.Fatalf("save trace %d: %v", index, err)
+		}
+	}
+	all, err := repository.ListAllTraces(ctx)
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 60 || all[0].ID != "tr_59" || all[59].ID != "tr_00" {
+		t.Fatalf("unexpected all traces count %d first %+v last %+v", len(all), all[0], all[len(all)-1])
+	}
+	page, err := repository.ListTraces(ctx, 10)
+	if err != nil {
+		t.Fatalf("list page: %v", err)
+	}
+	if len(page) != 10 || page[0].ID != "tr_59" {
+		t.Fatalf("unexpected page: %d %+v", len(page), page[0])
 	}
 }

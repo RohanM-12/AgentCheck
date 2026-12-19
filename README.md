@@ -258,7 +258,7 @@ replay is marked `unpriced` and excluded from the priced total.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--suite` | required | path to the YAML suite |
+| `--suite`, `-c` | required | path to the YAML suite |
 | `--model` | suite `model` | override the target model |
 | `--provider` | suite `provider` or `anthropic` | `anthropic` or `openai-compatible` |
 | `--base-url` | provider/suite default | override provider endpoint |
@@ -325,12 +325,103 @@ sections for regressions, improvements, flaky, new and removed cases.
 
 ### CI workflow
 
-`.github/workflows/agent-eval.yml` runs vet and race tests, builds `tracecheck`, ingests
-`examples/traces/replayable-triage.jsonl`, evaluates
+`.github/workflows/agent-eval.yml` builds the web viewer, runs vet and race tests,
+builds `tracecheck`, ingests `examples/traces/replayable-triage.jsonl`, evaluates
 `examples/suites/support-triage.yaml` on pushes to `main` tagged `main`, and on pull
 requests evaluates the PR tagged `pr-<number>` then compares against the latest `main`
-run, publishing `junit.xml`, `eval-summary.md` and `eval-pr.json` artifacts. The eval job
-needs `ANTHROPIC_API_KEY` in repository secrets and skips itself when the secret is unset.
+run, publishing `junit.xml`, `eval-summary.md` and `eval-pr.json` artifacts. On pull
+requests it also posts—or updates—a single summary comment marked
+`<!-- tracecheck-eval-summary -->`. The eval job needs `ANTHROPIC_API_KEY` in repository
+secrets and skips itself when the secret is unset.
+
+## Web viewer
+
+```sh
+tracecheck view
+tracecheck view --addr 127.0.0.1:8080 --no-open
+```
+
+`view` starts a local HTTP server with the embedded React/Vite viewer and prints
+`viewer listening at http://...`; it opens the browser unless `--no-open` is passed.
+The default address `127.0.0.1:0` chooses a free port.
+
+- Runs list with suite/tag filters and tags
+- Run detail with per-case cost and latency charts
+- Case detail with assertion results, repeat selector and collapsible span tree
+- Span inspector with input, output, tokens, cost and latency
+- Trace diff highlighting where baseline and current traces diverge
+- Comparison page between two runs
+- Trace browser for recorded and replay traces
+
+Eval persists its replayed traces so case detail can load them; when a replay trace is
+missing the viewer falls back to the recorded source trace and reports `trace_error`.
+
+The viewer API returns `{ "data": ..., "meta"?: ... }` and errors as
+`{ "error": { "code", "message" } }`:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/facets` | Suites and tags for filters |
+| `GET /api/runs?suite=&tag=&limit=` | Eval runs, newest first |
+| `GET /api/runs/{id}` | Run with summary and case summaries |
+| `GET /api/runs/{id}/cases/{caseName}?baseline=` | Case assertions, repeats, traces and trace diff |
+| `GET /api/compare?baseline=&current=` | Case comparison rows |
+| `GET /api/traces`, `GET /api/traces/{id}` | Recorded and replay traces |
+
+`web/` is React + TypeScript + Vite; `make web` rebuilds it into
+`internal/server/dist`, which is committed and embedded with `//go:embed all:dist`.
+
+## SWE-bench benchmark tooling
+
+`tracecheck benchmark` prepares inputs for the official SWE-bench harness and imports
+its results back as ordinary eval runs linked to recorded agent traces.
+
+```sh
+tracecheck benchmark export \
+  --config examples/benchmarks/swe-bench-lite.yaml \
+  --variant swe-bench-baseline \
+  --out predictions-baseline.jsonl
+
+# run the official SWE-bench harness externally against predictions-baseline.jsonl
+
+tracecheck benchmark import \
+  --results logs/run_evaluation \
+  --predictions predictions-baseline.jsonl \
+  --config examples/benchmarks/swe-bench-lite.yaml \
+  --variant swe-bench-baseline \
+  --tag variant-baseline
+```
+
+- `export` reads traces carrying `instance_id` metadata plus `model_patch` metadata or a
+  diff in the last span output, picks the newest trace per instance and writes
+  `{"instance_id","model_name_or_path","model_patch"}` JSONL. It reports missing
+  configured instances and empty patches.
+- `import` parses harness results JSON/JSONL (including `resolved_ids`,
+  `unresolved_ids`, `error_ids`, `empty_patch_ids`) or a directory of `report.json`
+  files, creates one case per instance with a `swebench_resolved` assertion, links each
+  instance to its matching trace, fills in missing configured instances and stores the
+  run for `compare` and `view`.
+- `examples/benchmarks/swe-bench-lite.yaml` defines 20 SWE-bench Lite test instances and
+  two agent prompt variants (`swe-bench-baseline` concise fix and `swe-bench-guided`
+  plan-edit-verify) for a real benchmark run.
+
+**Real benchmark numbers:** the tooling, tests and config are complete, but no real
+20–30 instance SWE-bench Lite results are included in this repository. Running them
+requires model API credentials, Docker with the official SWE-bench harness and Python
+evaluation environment, plus agent execution time, none of which were available here.
+No benchmark accuracy numbers are claimed or fabricated; fixture data in tests is not a
+benchmark result. See `docs/usage.md` for the full method.
+
+## Releases
+
+`.goreleaser.yml` and `.github/workflows/release.yml` build Linux, macOS and Windows
+amd64/arm64 archives with version, commit and date injected into `internal/buildinfo`
+when a `v*` tag is pushed. `tracecheck version` prints them.
+
+## Documentation
+
+- `docs/architecture.md` — component map, replay/eval/benchmark diagrams, viewer API
+- `docs/usage.md` — end-to-end usage for traces, replay, eval, compare, viewer and benchmarks
 
 ## Storage
 
@@ -350,12 +441,17 @@ internal/provider     provider contract, Anthropic, OpenAI-compatible, pricing, 
 internal/cache        on-disk response cache
 internal/replay       replay engine and bounded worker pool
 internal/score        eval suites, assertions, llm judge, eval engine
-internal/compare      baseline-to-current run diffing and thresholds
+internal/compare      baseline-to-current run diffing, thresholds, trace diffing
 internal/report       JUnit XML and Markdown comparison reports
-internal/cli          cobra commands: ingest, list, show, replay, eval, compare, version
+internal/benchmark    SWE-bench predictions export, harness results import
+internal/server       embedded viewer HTTP server, JSON API and built dist assets
+internal/cli          cobra commands: ingest, list, show, replay, eval, compare, view, benchmark, version
+web                   React + TypeScript + Vite viewer source
 examples/traces       sample traces
 examples/suites       sample eval suites
-.github/workflows     CI eval workflow
+examples/benchmarks   SWE-bench Lite benchmark config for two agent variants
+docs                  architecture and usage documentation with diagrams
+.github/workflows     CI eval workflow and tagged release workflow
 ```
 
 ## Development
@@ -377,3 +473,15 @@ make demo
       `eval` command
 - [x] Phase 4: regression diffing by case and assertion, thresholds, JSON/JUnit/Markdown
       reports, baseline pinning, `compare` command, example suite and CI workflow
+- [x] Phase 5: embedded HTTP server and React/Vite viewer (runs list with suite/tag
+      filters and tags, run cost/latency charts, case assertions and span tree, span
+      inspector, trace diff, comparison page, traces browser), `view` command, `eval -c`
+      shorthand and persisted replay traces, PR summary comment workflow
+- [x] Phase 6 (tooling and docs): SWE-bench predictions export, harness results import
+      into eval runs with per-instance trace linking, two-variant benchmark config,
+      architecture/usage docs with diagrams, end-to-end integration tests, GoReleaser
+      config and tagged release workflow
+- [ ] Phase 6 (real benchmark numbers): 20–30 instance SWE-bench Lite run with two prompt
+      configs through the official harness. Blocked in the development environment by
+      missing model API keys, official harness/Docker evaluation environment and agent
+      execution time; documented in README and `docs/usage.md` rather than fabricated.
